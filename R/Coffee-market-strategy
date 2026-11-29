@@ -1,0 +1,1369 @@
+#Setting theworking directory 
+setwd("/Users/kalyani/Downloads")
+
+#Loading relevant libraries
+library(tidyverse)
+library(data.table)
+library(flextable)
+library(patchwork)
+library(ggfortify)
+library(ggrepel)
+
+set.seed(40485968)
+
+#Loading data 
+retail_transactions <- read.csv("Retail transaction data.csv")
+demographic_information <- read.csv("Prospect customers info.csv")
+conjoin_survey_results <- read.csv("Conjoint survey results-1.csv")
+product_profile <- read.csv("Product profiles.csv")
+product_attr <- read.csv("Product attributes information.csv")
+
+#------------------------------------------------------------------------------------------------
+# COLOUR PALETTE
+#------------------------------------------------------------------------------------------------
+
+# Primary colours
+col_blue       <- "#AEC6CF"  
+col_navy       <- "#6B8FA3" 
+col_mint       <- "#B5D5C5"  
+col_lavender   <- "#C9B8D4"  
+col_peach      <- "#F2C4A0" 
+col_text       <- "#3A3A3A"  
+col_background <- "#F9F9F9"  
+
+palette_2 <- c("#C9B8D4","#6B8FA3")
+palette_3 <- c("#F2C4A0","#6B8FA3","#C9B8D4")
+palette_4 <- c("#F2C4A0","#6B8FA3","#B5D5C5","#C9B8D4")
+palette_5 <- c("#AEC6CF","#6B8FA3","#B5D5C5","#C9B8D4","#F2C4A0")
+col_low  <- "#E8F4F8"  # very light pastel blue
+col_high <- "#6B8FA3"  # deeper blue
+
+#------------------------------------------------------------------------------------------------
+#Data pre-processing  
+#-------------------------------------------------------------------------------------------------
+summary(retail_transactions)
+
+#Fixing data types 
+retail_transactions$Married <- as.factor(retail_transactions$Married)
+retail_transactions$Education <- as.factor(retail_transactions$Education)
+retail_transactions$Work <- as.factor(retail_transactions$Work)
+summary(retail_transactions)
+
+#Inspecting variables individually 
+
+## ProductID 
+summary(as.factor(retail_transactions$ProductID)) #36 products with no product ID. Data quality issue 
+retail_clean <- retail_transactions %>% 
+  filter(
+    ProductID != "PNA"
+  )
+
+#ProductCategory 
+summary(as.factor(retail_clean$ProductCategory))
+
+#UnitPrice 
+hist(retail_clean$UnitPrice)
+rug(retail_clean$UnitPrice) #Most values are < £20. Values > £ 100 could be novelty items
+
+#Quantity 
+hist(retail_clean$Quantity)
+rug(retail_clean$Quantity) #Data spread looks heavily right skewed
+retail_clean %>%
+  filter(Quantity > quantile(Quantity, 0.99)) %>%
+  count(CustomerID, sort = TRUE) 
+q99_quantity <- quantile(retail_clean$Quantity, 0.99)
+retail_clean <- retail_clean %>% 
+  filter(
+    Quantity <= q99_quantity
+  )
+
+#Income 
+hist(retail_clean$Income) #No obvious outliers but data is slighlty right skewed as mean > median
+
+#Age
+hist(retail_clean$Age) #Almost a normal distribution. No outliers.
+
+#InvoiceDate 
+retail_clean$InvoiceDate <- as.Date(retail_clean$InvoiceDate)
+
+#Creating revenue column 
+retail_clean$Revenue <- retail_clean$UnitPrice * retail_clean$Quantity
+
+#Checking for duplicates 
+any(duplicated(retail_clean)) # 2 exact duplicates found
+retail_clean <- retail_clean %>% distinct()
+
+#Summary
+summary(retail_clean)
+cat("Cleaning resulted in the deletion of", nrow(retail_transactions) - nrow(retail_clean), "rows\n")
+
+#Clenaing demogrpahic data
+demographic_information$Married   <- as.factor(demographic_information$Married)
+demographic_information$Education <- as.factor(demographic_information$Education)
+demographic_information$Work      <- as.factor(demographic_information$Work)
+
+#-------------------------------------------------------------------------------------------------
+# General EDA 
+#-------------------------------------------------------------------------------------------------
+
+## Summary statistics 
+summary_stats <- retail_clean %>%
+  summarise(
+    Total_Customers  = n_distinct(CustomerID),
+    Total_Invoices   = n_distinct(InvoiceNo),
+    Avg_Spend        = round(mean(Revenue), 2),
+    Median_Spend     = round(median(Revenue), 2),
+    Avg_Basket_Size  = round(mean(Quantity), 1)
+  ) %>%
+  pivot_longer(everything(), 
+               names_to = "Metric", 
+               values_to = "Value") %>%
+  mutate(Metric = recode(Metric,
+                         "Total_Customers"  = "Total Customers",
+                         "Total_Invoices"   = "Total Invoices",
+                         "Avg_Spend"        = "Average Transaction Revenue (£)",
+                         "Median_Spend"     = "Median Transaction Revenue (£)",
+                         "Avg_Basket_Size"  = "Average Basket Size (Units)"))
+
+flextable(summary_stats) %>%
+  set_header_labels(Metric = "Metric", Value = "Value") %>%
+  bold(part = "header") %>%
+  bg(part = "header", bg = col_navy) %>%
+  color(part = "header", color = "white") %>%
+  align(j = 2, align = "center", part = "all") %>%
+  autofit() %>%
+  set_caption("Table 1: Summary Statistics of Cleaned Transaction Data")
+
+## Visualisations 
+
+### Customer spending histogram
+customer_profile <- retail_clean %>%
+  group_by(CustomerID) %>%
+  summarise(
+    Total_Spend = sum(Revenue),
+    Frequency   = n_distinct(InvoiceNo),
+    Avg_Basket  = Total_Spend / Frequency
+  )
+
+ggplot(customer_profile, aes(x = Total_Spend)) +
+  geom_histogram(bins = 40, fill = col_blue, color = "white") +
+  geom_vline(aes(xintercept = mean(Total_Spend)), 
+             color = col_navy, linetype = "dashed") +
+  geom_vline(aes(xintercept = median(Total_Spend)),
+             color = col_peach, linetype = "dashed") +
+  annotate("text", x = mean(customer_profile$Total_Spend), 
+           y = 150, label = "Mean", color = col_navy, hjust = -0.2) +
+  annotate("text", x = median(customer_profile$Total_Spend), 
+           y = 170, label = "Median", color = col_peach, hjust = 1.2) +
+  scale_x_continuous(limits = c(0, 600), labels = scales::comma) +
+  labs(title = "Figure 1: Distribution of Total Customer Spend",
+       x = "Total Spend (£)", y = "Number of Customers") +
+  theme_minimal() #Mean higher than median showing right skew in data implying certain high value shoppers are inflating the mean 
+
+### Understanding what % of customers generate 80% of revenue in accordance with the Pareto principle 
+pareto <- retail_clean %>%
+  group_by(CustomerID) %>%
+  summarise(Total_Spend = sum(Revenue)) %>%
+  arrange(desc(Total_Spend)) %>%
+  mutate(
+    Cumulative_Revenue = cumsum(Total_Spend),
+    Cumulative_Pct     = Cumulative_Revenue / sum(Total_Spend) * 100,
+    Customer_Pct       = row_number() / n() * 100
+  )
+x_80 <- pareto$Customer_Pct[which.min(abs(pareto$Cumulative_Pct - 80))]
+ggplot(pareto, aes(x = Customer_Pct, y = Cumulative_Pct)) +
+  geom_line(color = col_navy, linewidth = 1) +
+  geom_hline(yintercept = 80, linetype = "dashed", color = col_peach) +
+  geom_vline(xintercept = x_80, linetype = "dashed", color = col_peach) +
+  annotate("text", x = x_80, y = 10, 
+           label = paste0(round(x_80, 1), "% of customers"), 
+           color = col_text, hjust = -0.1, size = 3.5) +
+  annotate("text", x = 5, y = 82, 
+           label = "80% of revenue", 
+           color = col_text, hjust = 0, size = 3.5) +
+  labs(title = "Figure 2: Revenue Concentration Curve",
+       x = "Cumulative % of Customers",
+       y = "Cumulative % of Revenue") +
+  theme_minimal() #39.8% of customers generate 80% of sales 
+
+### Exploring the relationship between total spending and number of visits 
+ggplot(customer_profile, aes(x = Frequency, y = Total_Spend)) +
+  geom_point(alpha = 0.4, color = col_blue) +
+  geom_smooth(method = "lm", color = col_navy, se = FALSE) +
+  labs(title = "Figure 3: Customer Spend vs Purchase Frequency",
+       x = "Number of Transactions",
+       y = "Total Spend (£)") +
+  theme_minimal()#The graph is clearly upward sloping showing that the average spend increases with number of visits 
+
+### Monthly revenue trend 
+monthly_revenue <- retail_clean %>% 
+  mutate(Month = floor_date(InvoiceDate, "month")) %>%
+  group_by(Month) %>%
+  summarise(Total_Revenue = sum(Revenue)) %>%
+  filter(Month < as.Date("2025-08-01"))  #August was removed as records stop mid August and do not paint a clear picture 
+
+ggplot(data = monthly_revenue, mapping = aes(x = Month, y= Total_Revenue))+
+  geom_line(color = col_navy, linewidth = 1)+
+  geom_point(color = col_navy, size = 3)+
+  geom_text(aes(label = paste0("£", round(Total_Revenue/1000,1), "k")),
+            vjust = -1, size =3.5)+
+  scale_x_date(date_labels = "%b %Y", date_breaks = "1 month") +
+  scale_y_continuous(labels = scales::comma,limits = c(0, NA)) + #Line 79-82 were generated with the help of AI
+  labs(title = "Figure 4: Monthly Revenue Trend (January - July 2025)",
+       x = "Month",
+       y = "Total Revenue (£)") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+### Revenue by product category 
+retail_clean %>%
+  group_by(ProductCategory) %>%
+  summarise(Total_Revenue = sum(Revenue)) %>%
+  arrange(desc(Total_Revenue)) %>%
+  ggplot(aes(x = reorder(ProductCategory, Total_Revenue), y = Total_Revenue)) +
+  geom_col(fill = col_blue) +
+  coord_flip() +
+  labs(title = "Figure 4: Total Revenue by Product Category",
+       x = "Product Category", y = "Total Revenue (£)") +
+  theme_minimal()
+
+### Product Category Spending per Month
+retail_clean %>%
+  mutate(Month = format(InvoiceDate, "%b")) %>%
+  mutate(Month = factor(Month, levels = c("Jan","Feb","Mar","Apr",
+                                          "May","Jun","Jul"))) %>%
+  filter(InvoiceDate < as.Date("2025-08-01")) %>%
+  group_by(Month, ProductCategory) %>%
+  summarise(Total_Revenue = sum(Revenue)) %>%
+  ggplot(aes(x = Month, y = ProductCategory, fill = Total_Revenue)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = col_low, high = col_high) +
+  labs(title = "Figure 5: Revenue Heatmap by Category and Month",
+       x = "Month", y = "Product Category",
+       fill = "Revenue (£)") +
+  theme_minimal() #Sale of tea and other hot drinks peaks in June 
+
+
+### Average spending by age group
+customer_demo <- retail_clean %>%
+  group_by(CustomerID, Age, Income) %>%
+  summarise(Total_Spend = sum(Revenue), .groups = "drop") %>%
+  mutate(
+    Age_Group = cut(Age, 
+                    breaks = c(0, 30, 45, 60, 100),
+                    labels = c("Under 30", "30-45", "46-60", "Over 60"))
+  )
+
+customer_demo %>%
+  group_by(Age_Group) %>%
+  summarise(Avg_Spend = mean(Total_Spend)) %>%
+  ggplot(aes(x = Age_Group, y = Avg_Spend)) +
+  geom_col(fill = col_blue) +
+  geom_text(aes(label = paste0("£", round(Avg_Spend, 0))),
+            vjust = -0.5, size = 3.5) +
+  labs(title = "Figure 6: Average Spend by Age Group",
+       x = "Age Group", y = "Average Spend (£)") +
+  theme_minimal()
+
+### Average spending by Income 
+customer_demo %>%
+  mutate(Income_Band = cut(Income,
+                           breaks = c(0, 50, 100, 150, 200),
+                           labels = c("£0-50k", "£51-100k", "£101-150k", "£150k+"))) %>%
+  group_by(Income_Band) %>%
+  summarise(Avg_Spend = mean(Total_Spend)) %>%
+  ggplot(aes(x = Income_Band, y = Avg_Spend)) +
+  geom_col(fill = col_blue) +
+  geom_text(aes(label = paste0("£", round(Avg_Spend, 0))),
+            vjust = -0.5, size = 3.5) +
+  labs(title = "Figure 7: Average Spend by Income Band",
+       x = "Income Band", y = "Average Spend (£)") +
+  theme_minimal()
+#-------------------------------------------------------------------------------------------------
+#RFM ANALYSIS 
+#-------------------------------------------------------------------------------------------------
+
+snapshot_date <- max(retail_clean$InvoiceDate)+1
+
+rfm_analysis <- retail_clean %>% 
+  group_by(CustomerID) %>% 
+  summarise(
+    recency_days = as.numeric(snapshot_date - max(InvoiceDate)),
+    number_of_orders = n_distinct(InvoiceNo),
+    revenue = sum(Revenue)
+  )
+
+#Independent sorting 
+groups <- 5
+rfm_analysis$recency_score_indep <- ntile(rank(rfm_analysis$recency_days* (-1), ties.method = "random"),groups)
+rfm_analysis$frequency_score_indep <- ntile(rank(rfm_analysis$number_of_orders, ties.method = "random"),groups)
+rfm_analysis$monetary_score_indep <- ntile(rank(rfm_analysis$revenue, ties.method = "random"), groups)
+rfm_analysis$rfm_score_indep <- paste0(rfm_analysis$recency_score_indep,
+                                       rfm_analysis$frequency_score_indep,
+                                       rfm_analysis$monetary_score_indep)
+
+#Sequential sorting 
+r_groups  <- NULL
+rf_groups <- NULL
+temp      <- NULL
+rfm_analysis$recency_score_seq <- ntile(
+  rank(rfm_analysis$recency_days * (-1), ties.method = "random"),
+  groups
+)
+
+for (r in 1:groups){
+  r_groups[[r]] <- filter(rfm_analysis, rfm_analysis$recency_score_seq == r)
+  r_groups[[r]]$frequency_score_seq <- ntile(
+    rank(r_groups[[r]]$number_of_orders, ties.method = "random"), 
+    groups
+  )
+  
+  for (m in 1:groups){
+    rf_groups[[m]] <- filter(r_groups[[r]], r_groups[[r]]$frequency_score_seq == m)
+    rf_groups[[m]]$monetary_score_seq <- ntile(
+      rank(rf_groups[[m]]$revenue, ties.method = "random"), 
+      groups
+    )
+    temp <- bind_rows(temp, rf_groups[[m]])
+  }
+}
+
+rfm_result <- temp[order(temp$CustomerID), ]
+rfm_result$rfm_score_seq <- paste0(rfm_result$recency_score_seq,
+                                   rfm_result$frequency_score_seq,
+                                   rfm_result$monetary_score_seq)
+
+table(rfm_result[, c("rfm_score_indep", "rfm_score_seq")])[1:10, 1:10]
+
+## Convergence of independent and sequential analysis 
+rfm_result %>%
+  mutate(same = rfm_score_indep == rfm_score_seq) %>%
+  count(same) # Minimal agreement between independent and sequential analysis. Sequential analysis is picking up signals not caught by independent analysis 
+
+# Manually Segmenting customers for visualisations
+rfm_result <- rfm_result %>%
+  mutate(
+    rfm_total = recency_score_indep + frequency_score_indep + monetary_score_indep,
+    rfm_segment = case_when(
+      rfm_total >= 13 ~ "High Value Active",
+      rfm_total >= 10 ~ "Mid Value Active",
+      rfm_total >= 7  ~ "Low Value Active",
+      rfm_total >= 4  ~ "High Value Lapsing",
+      TRUE            ~ "Disengaged"
+    ),
+    rfm_segment = factor(rfm_segment,
+                         levels = c("High Value Active", "Mid Value Active",
+                                    "Low Value Active", "High Value Lapsing", "Disengaged")))
+
+## Customer count per segment
+rfm_result %>%
+  count(rfm_segment) %>%
+  ggplot(aes(x = rfm_segment, y = n, fill = rfm_segment)) +
+  geom_col() +
+  geom_text(aes(label = n), vjust = -0.5, size = 3.5) +
+  scale_fill_manual(values = palette_5) +
+  labs(title = "Figure 9: Customer Count by RFM Segment",
+       x = "Segment", y = "Number of Customers") +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+## Average RFM values per segment
+rfm_result %>%
+  group_by(rfm_segment) %>%
+  summarise(
+    Count         = n(),
+    Avg_Recency   = round(mean(recency_days), 1),
+    Avg_Frequency = round(mean(number_of_orders), 1),
+    Avg_Monetary  = round(mean(revenue), 2)
+  ) %>%
+  arrange(rfm_segment)
+
+## Average spending per customer segment 
+rfm_result %>%
+  group_by(rfm_segment) %>%
+  summarise(Avg_Monetary = mean(revenue)) %>%
+  ggplot(aes(x = rfm_segment, y = Avg_Monetary, fill = rfm_segment)) +
+  geom_col() +
+  geom_text(aes(label = paste0("£", round(Avg_Monetary, 0))),
+            vjust = -0.5, size = 3.5) +
+  scale_fill_manual(values = palette_5) +
+  labs(title = "Figure 10: Average Spend by RFM Segment",
+       x = "Segment", y = "Average Spend (£)") +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+## Segment-wise EDA 
+
+### Spending distribution by RFM segment
+rfm_result %>%
+  ggplot(aes(x = rfm_segment, y = revenue, fill = rfm_segment)) +
+  geom_boxplot() +
+  scale_fill_manual(values = palette_5) +
+  labs(title = "Figure 11: Revenue Distribution by RFM Segment",
+       x = "Segment", y = "Total Revenue (£)") +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+### Product category preference by segment
+retail_clean %>%
+  left_join(rfm_result %>% dplyr::select(CustomerID, rfm_segment), by = "CustomerID") %>%
+  group_by(rfm_segment, ProductCategory) %>%
+  summarise(Total_Revenue = sum(Revenue), .groups = "drop") %>%
+  ggplot(aes(x = ProductCategory, y = Total_Revenue, fill = rfm_segment)) +
+  geom_col(position = "dodge") +
+  scale_fill_manual(values = palette_5) +
+  coord_flip() +
+  labs(title = "Figure 12: Product Category Revenue by RFM Segment",
+       x = "Product Category", y = "Total Revenue (£)",
+       fill = "Segment") +
+  theme_minimal()
+
+### Understanding demographic infromation by segment 
+
+ rfm_demo <- retail_clean %>%
+  dplyr::select(CustomerID, Married, Education, Work, Age, Income) %>%
+  distinct() %>%
+  left_join(rfm_result %>% dplyr::select(CustomerID, rfm_segment), 
+            by = "CustomerID")
+
+#### Education breakdown by segment
+
+rfm_demo %>%
+  group_by(rfm_segment, Education) %>%
+  summarise(Count = n(), .groups = "drop") %>%
+  group_by(rfm_segment) %>%
+  mutate(Pct = Count / sum(Count) * 100) %>%
+  ggplot(aes(x = rfm_segment, y = Pct, fill = Education)) +
+  geom_col(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  scale_fill_manual(values = palette_3,
+                    labels = c("No Degree", "Undergraduate", "Postgraduate"))+
+  labs(title = "Figure 13: Education Level by RFM Segment",
+       x = "Segment", y = "Proportion",
+       fill = "Education") +
+  theme_minimal()
+
+#### Marriage breakdown by segment
+rfm_demo %>%
+    group_by(rfm_segment, Married) %>%
+  summarise(Count = n(), .groups = "drop") %>%
+  group_by(rfm_segment) %>%
+  mutate(Pct = Count / sum(Count) * 100) %>%
+  ggplot(aes(x = rfm_segment, y = Pct, fill = Married)) +
+  geom_col(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  scale_fill_manual(
+    values = palette_2,
+    labels = c("Not Married", "Married")) +
+  labs(
+    title = "Figure 14: Marriage Status by RFM Segment",
+    x = "Segment",
+    y = "Proportion",
+    fill = "Married"
+  ) +
+  theme_minimal()
+
+#-------------------------------------------------------------------------------------------------
+#Cluster analysis 
+#-------------------------------------------------------------------------------------------------
+var.name <- c("recency_days", "number_of_orders", "revenue")
+
+df_cluster <- scale(rfm_result[,var.name], center = TRUE, scale = TRUE)
+
+#Dendogram 
+df_dist <- dist(df_cluster, method = "euclidean")
+seg_hclust <- hclust(df_dist, method = "ward.D2")
+par(mar = c(2, 2, 2, 2))
+plot(seg_hclust, hang = -1,
+     main = "Heirarchical Clustering Dendogram")
+
+#Elbow plot 
+sort_height <- data.frame(
+  x = 1:length(seg_hclust$height),
+  height = sort(seg_hclust$height, decreasing = TRUE)
+)
+ggplot(sort_height[1:15, ], aes(x = x, y = height)) +
+  geom_line(color = col_navy) +
+  geom_point(color = col_navy) +
+  labs(title = "Figure 8: Elbow Plot - Hierarchical Clustering",
+       x = "Step",
+       y = "Height (Dissimilarity)") +
+  theme_minimal()
+
+#K- means clustering 
+k <- 4
+seg_kmeans <- kmeans (df_cluster, centers = k, nstart = 50)
+
+rfm_result$cluster <- as.factor(seg_kmeans$cluster)
+cluster_means <- rfm_result %>%
+  group_by(cluster) %>%
+  summarise(avg_revenue = mean(revenue)) %>%
+  arrange(desc(avg_revenue))
+
+table(rfm_result$cluster)
+rfm_result <- rfm_result %>%
+  mutate(cluster_name = case_when(
+    cluster == cluster_means$cluster[1] ~ "Premium Customers",
+    cluster == cluster_means$cluster[2] ~ "Core Customers",
+    cluster == cluster_means$cluster[3] ~ "Light Customers",
+    cluster == cluster_means$cluster[4] ~ "At-Risk Customers"
+  ),
+  cluster_name = factor(cluster_name, 
+                        levels = c("Premium Customers", "Core Customers",
+                                   "Light Customers", "At-Risk Customers")))
+rfm_result %>% 
+  group_by (cluster_name) %>% 
+  summarise(
+    Count = n(),
+    Avg_Recency = round(mean(recency_days),1),
+    Avg_Frequency = round(mean(number_of_orders),1),
+    Avg_revenue = round(mean(revenue),2)
+  ) %>% 
+  arrange(cluster_name)
+
+#Visualising results 
+rfm_result %>%
+  count(cluster_name) %>%
+  ggplot(aes(x = cluster_name, y = n, fill = cluster_name)) +
+  geom_col() +
+  geom_text(aes(label = n), vjust = -0.5, size = 3.5) +
+  scale_fill_manual(values = palette_4) +
+  labs(title = "Figure 15: Customer Count by Cluster",
+       x = "Cluster", y = "Number of Customers") +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+# Recency vs Revenue
+p1 <- ggplot(rfm_result, aes(x = recency_days, y = revenue, color = cluster_name)) +
+  geom_point(alpha = 0.6) +
+  scale_color_manual(values = palette_4)+
+  labs(title = "Recency vs Revenue",
+       x = "Recency (Days)", y = "Revenue (£)",
+       color = "Cluster") +
+  theme_minimal()
+
+#Frequency vs Revenue
+p2 <- ggplot(rfm_result, aes(x = number_of_orders, y = revenue, color = cluster_name)) +
+  geom_point(alpha = 0.6) +
+  scale_color_manual(values = palette_4)+
+  labs(title = "Frequency vs Revenue",
+       x = "Number of Orders", y = "Revenue (£)",
+       color = "Cluster") +
+  theme_minimal()
+
+# Recency vs Frequency
+p3 <- ggplot(rfm_result, aes(x = recency_days, y = number_of_orders, color = cluster_name)) +
+  geom_point(alpha = 0.6) +
+  scale_color_manual(values = palette_4)+
+  labs(title = "Recency vs Frequency",
+       x = "Recency (Days)", y = "Number of Orders",
+       color = "Cluster") +
+  theme_minimal()
+
+(p1 + p2) / p3 +
+  plot_annotation(title = "Figure 16: K-means Cluster Visualisation",
+                  subtitle = "Clusters coloured across RFM dimensions")
+
+# Demographic analysis 
+cluster_demo <- retail_clean %>%
+  dplyr::select(CustomerID, Married, Education, 
+                Work, Age, Income, HouseholdSize) %>%
+  distinct() %>%
+  left_join(rfm_result %>% dplyr::select(CustomerID, cluster_name),
+            by = "CustomerID")
+
+#Demogrpahic analysis of each segment 
+
+# Demographic summary by cluster
+cluster_demo %>%
+  group_by(cluster_name) %>%
+  summarise(
+    Count        = n(),
+    Avg_Age      = round(mean(Age), 1),
+    Avg_Income   = round(mean(Income), 1),
+    Married_Rate = round(mean(as.numeric(as.character(Married))), 2),
+    Avg_HH_Size  = round(mean(HouseholdSize), 1)
+  ) %>%
+  arrange(cluster_name)
+
+## Visualisations
+### Age distribution by cluster
+p_age <- cluster_demo %>%
+  ggplot(aes(x = cluster_name, y = Age, fill = cluster_name)) +
+  geom_boxplot() +
+  scale_fill_manual(values = palette_5) +
+  labs(title = "Age Distribution by Cluster",
+       x = "Cluster", y = "Age") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45, hjust = 1))
+
+### Income distribution by cluster
+p_income <- cluster_demo %>%
+  ggplot(aes(x = cluster_name, y = Income, fill = cluster_name)) +
+  geom_boxplot() +
+  scale_fill_manual(values = palette_5) +
+  labs(title = "Income Distribution by Cluster",
+       x = "Cluster", y = "Income (£k)") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45, hjust = 1))
+
+### Marriage rate by cluster
+p_married <- cluster_demo %>%
+  group_by(cluster_name, Married) %>%
+  summarise(Count = n(), .groups = "drop") %>%
+  group_by(cluster_name) %>%
+  mutate(Pct = Count / sum(Count) * 100) %>%
+  ggplot(aes(x = cluster_name, y = Pct, fill = Married)) +
+  geom_col(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  scale_fill_manual(values = palette_2,
+                    labels = c("Not Married", "Married")) +
+  labs(title = "Marital Status by Cluster",
+       x = "Cluster", y = "Proportion",
+       fill = "Marital Status") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+### Education by cluster
+p_education <- cluster_demo %>%
+  group_by(cluster_name, Education) %>%
+  summarise(Count = n(), .groups = "drop") %>%
+  group_by(cluster_name) %>%
+  mutate(Pct = Count / sum(Count) * 100) %>%
+  ggplot(aes(x = cluster_name, y = Pct, fill = Education)) +
+  geom_col(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  scale_fill_manual(values = palette_3,
+                    labels = c("No Degree", "Undergraduate", "Postgraduate")) +
+  labs(title = "Education Level by Cluster",
+       x = "Cluster", y = "Proportion",
+       fill = "Education") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+(p_age + p_income) / (p_married + p_education) +
+  plot_annotation(
+    title = "Figure 17: Customer Demographic Profiles by Cluster",
+    subtitle = "Demographic characteristics across K-means segments"
+  ) #Demogrpahic factors are not vastly different across segments; Formatted using AI
+
+#Analysing customer segmentation by bases factors 
+
+p_revenue <- rfm_result %>%
+  group_by(cluster_name) %>%
+  summarise(Avg_Revenue = mean(revenue)) %>%
+  ggplot(aes(x = cluster_name, y = Avg_Revenue, fill = cluster_name)) +
+  geom_col() +
+  geom_text(aes(label = paste0("£", round(Avg_Revenue, 0))),
+            vjust = -0.5, size = 3.5) +
+  scale_fill_manual(values = palette_4) +
+  labs(title = "Average Revenue",
+       x = NULL, y = "Average Revenue (£)") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45, hjust = 1))
+
+p_recency <- rfm_result %>%
+  group_by(cluster_name) %>%
+  summarise(Avg_Recency = mean(recency_days)) %>%
+  ggplot(aes(x = cluster_name, y = Avg_Recency, fill = cluster_name)) +
+  geom_col() +
+  geom_text(aes(label = paste0(round(Avg_Recency, 0), " days")),
+            vjust = -0.5, size = 3.5) +
+  scale_fill_manual(values = palette_4)+
+  labs(title = "Average Recency",
+       x = NULL, y = "Days Since Last Purchase") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45, hjust = 1))
+
+p_frequency <- rfm_result %>%
+  group_by(cluster_name) %>%
+  summarise(Avg_Frequency = mean(number_of_orders)) %>%
+  ggplot(aes(x = cluster_name, y = Avg_Frequency, fill = cluster_name)) +
+  geom_col() +
+  geom_text(aes(label = paste0(round(Avg_Frequency, 1), " orders")),
+            vjust = -0.5, size = 3.5) +
+  scale_fill_manual(values = palette_4) +
+  labs(title = "Average Frequency",
+       x = NULL, y = "Average Number of Orders") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45, hjust = 1))
+
+(p_revenue + p_recency + p_frequency) +
+  plot_annotation(
+    title = "Behavioural Profile by Cluster"
+  )
+
+#-------------------------------------------------------------------------------------------------
+# Linear Discriminatory Analysis
+#-------------------------------------------------------------------------------------------------
+lda_train <- retail_clean %>%
+  dplyr::select(CustomerID, Married, Education, 
+                Work, Age, Income, HouseholdSize) %>%
+  distinct() %>%
+  left_join(rfm_result %>% dplyr::select(CustomerID, cluster_name),
+            by = "CustomerID")
+lda_model <- lda(cluster_name ~ Married + Work + Education + Age + Income + HouseholdSize, data = lda_train)
+lda_model
+
+lda_pct <- prop.table(lda_model$svd^2) * 100
+
+lda_pred <- predict(lda_model, lda_train)
+ld <- lda_pred$x
+anova(lm(ld[,1] ~ lda_train$cluster_name))
+anova(lm(ld[,2] ~ lda_train$cluster_name))
+anova(lm(ld[,3] ~ lda_train$cluster_name))
+
+ld_scores <- data.frame(
+  LD1 = lda_pred$x[,1],
+  LD2 = lda_pred$x[,2],
+  LD3 = lda_pred$x[,3],
+  cluster_name = lda_train$cluster_name
+)
+
+p_ld12 <- ggplot(ld_scores, aes(x = LD1, y = LD2, color = cluster_name)) +
+  geom_point(alpha = 0.6) +
+  scale_color_manual(values = palette_4) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey70") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey70") +
+  labs(title = "LD1 vs LD2",
+       x = paste0("LD1 (", round(lda_pct[1], 1), "%)"),  
+       y = paste0("LD2 (", round(lda_pct[2], 1), "%)"), 
+       color = "Segment") +
+  theme_minimal()
+
+p_ld13 <- ggplot(ld_scores, aes(x = LD1, y = LD3, color = cluster_name)) +
+  geom_point(alpha = 0.6) +
+  scale_color_manual(values = palette_4) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey70") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey70") +
+  labs(title = "LD1 vs LD3",
+       x = paste0("LD1 (", round(lda_pct[1], 1), "%)"),  
+       y = paste0("LD3 (", round(lda_pct[3], 1), "%)"),  
+       color = "Segment") +
+  theme_minimal()
+
+p_ld23 <- ggplot(ld_scores, aes(x = LD2, y = LD3, color = cluster_name)) +
+  geom_point(alpha = 0.6) +
+  scale_color_manual(values = palette_4) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey70") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey70") +
+  labs(title = "LD2 vs LD3",
+       x = paste0("LD2 (", round(lda_pct[2], 1), "%)"),  
+       y = paste0("LD3 (", round(lda_pct[3], 1), "%)"), 
+       color = "Segment") +
+  theme_minimal()
+(p_ld12 + p_ld13) / p_ld23 +
+  plot_annotation(
+    title = "Figure 18: Linear Discriminant Analysis: All Function Pairs",
+    subtitle = "Visualising cluster separation across discriminant dimensions"
+  )
+
+pred_seg <- predict(lda_model)$class
+confusion <- table(lda_train$cluster_name, pred_seg)
+confusion
+cat("Training accuracy:", 
+    round(sum(diag(confusion)) / nrow(lda_train) * 100, 1), "%\n")
+
+pred_prospects <- predict(lda_model, demographic_information)$class
+prospect_classified <- cbind(demographic_information,
+                             predicted_segment = pred_prospects)
+table(prospect_classified$predicted_segment)
+
+#-------------------------------------------------------------------------------------------------
+# TARGET SEGMENT SELECTION
+#-------------------------------------------------------------------------------------------------
+# Summary of all clusters to support targeting decision
+rfm_result %>%
+  group_by(cluster_name) %>%
+  summarise(
+    Count         = n(),
+    Avg_Recency   = round(mean(recency_days), 1),
+    Avg_Frequency = round(mean(number_of_orders), 1),
+    Avg_Revenue   = round(mean(revenue), 2),
+    Pct_of_Total  = round(n() / nrow(rfm_result) * 100, 1)
+  ) %>%
+  arrange(desc(Avg_Revenue))
+
+#-------------------------------------------------------------------------------------------------
+# CONJOINT ANALYSIS
+#-------------------------------------------------------------------------------------------------
+
+# Why use 16 combinations? how effective is it? 
+
+product_profile %>% 
+  summarise(
+    price_3 = sum(price == 3),
+    price_4 = sum(price == 4),
+    price_5 = sum(price == 5),
+    price_6 = sum(price == 6),
+    instant = sum(format =="Instant"),
+    capsule = sum(format == "Capsule"),
+    ground = sum(format == "Ground"),
+    wholebean = sum(format == "Whole bean"),
+    mild = sum(strength == "Mild"),
+    medium = sum(strength == "Medium"),
+    dark = sum(strength == "Dark")
+  )
+cor(data.frame(
+  price = product_profile$price,
+  format = as.numeric(as.factor(product_profile$format)),
+  strength = as.numeric(as.factor(product_profile$strength)),
+  origin = as.numeric(as.factor(product_profile$origin)),
+  sustain = as.numeric(as.factor (product_profile$sustainability)))) #0 correlation 
+
+survey <- as.data.table(conjoin_survey_results)
+profiles <- as.data.table(product_profile)
+
+# Setting refernce levels 
+survey[, price := relevel(as.factor(price), ref = "3")]
+survey[, format := relevel(as.factor(format), ref = "Instant")]
+survey[, strength := relevel(as.factor(strength), ref = "Mild")]
+survey[, origin := relevel(as.factor(origin), ref = "House blend")]
+survey[, sustainability := relevel(as.factor(sustainability), ref = "No")]
+
+#Individual OLS part worths 
+resp <- unique(survey$respondent_id)
+individual_partworths <- NULL
+
+for (i in resp){
+  ind.ols <- lm(rating ~ price + format + strength + origin + sustainability, data = survey[respondent_id == i])
+individual_partworths <- rbind(individual_partworths, ind.ols$coefficients)
+}
+
+## Average part worths across all respondents 
+avg.individual_partworths <- colMeans(individual_partworths)
+avg.individual_partworths
+
+#Aggregate OLS 
+
+ols <- lm(rating ~ price + format + strength + origin + sustainability, data = survey)
+partworths_agg <- ols$coefficients
+partworths_agg
+
+#Building part worths table
+part_worths_table <- data.table(
+  attribute = c("intercept",
+                 rep("price", 3),
+                 rep("format",3),
+                 rep("strength",2),
+                 rep("origin", 2),
+                 rep("sustainability",1)),
+  level = names(partworths_agg),
+  partworth = as.numeric (partworths_agg)
+)
+
+ggplot(data = part_worths_table[-1], aes(x = partworth, y = reorder (level, partworth)))+
+  geom_col(fill = col_blue) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = col_navy) +
+  geom_text(aes(label = round(partworth, 3)),
+            hjust = ifelse(part_worths_table[-1]$partworth > 0, -0.1, 1.1), size = 3) +
+  labs(title = "Figure 19: Average Part-Worths by Attribute Level",
+       x = "Part-Worth", y = "Attribute Level") +
+  theme_minimal() +
+  theme(plot.margin = margin(5, 30, 5, 5))
+
+# Attribute importance 
+imp <- rbind(part_worths_table,
+             data.table(
+               attribute = c("price", "format", "strength", "origin", "sustainability"),
+               level = rep("base", 5),
+               partworth = rep(0,5)
+             ))
+
+imp <- imp[,. (imp.value = max(partworth) - min(partworth)),.(attribute)]
+imp[, imp.ratio := imp.value/sum(imp.value)]
+
+ggplot(data = imp[-1], aes(x = imp.ratio, y = reorder(attribute, imp.ratio))) +
+  geom_col(fill = col_navy)+
+  geom_text(aes(label = paste0(round(imp.ratio* 100, 1),"%")),
+            hjust= -0.1, size = 3.5)+
+  labs(title = "Figure 20: Attribute Importance",
+       x = "Relative Importance", y ="Attribute")+
+  theme_minimal()
+
+# Calculating willingness to pay 
+wtp_scale <- 3/(0- part_worths_table[level == "price6", partworth])
+part_worths_table[,level.wtp := partworth* wtp_scale]
+cat ("WTP conversion rate: £", round (wtp_scale,2), "per util \n")
+
+ggplot(data = part_worths_table[-1], aes(x = level.wtp, y = reorder(level, level.wtp)))+
+  geom_col(fill = col_blue)+
+  geom_vline (xintercept = 0, linetype = "dashed", color= col_navy)+
+  geom_text (aes(label = paste0("£", round(level.wtp,2))),
+             hjust = ifelse(part_worths_table[-1]$partworth > 0, -0.1, 1.1), size = 3)+
+               labs(title = "Willingness to Pay by Attribute Level",
+                    x = "Willingness to Pay (£)",
+                    y = "Attribute Level")+
+               theme_minimal()+
+               theme(plot.margin = margin(5,30,5,5))
+
+# Numeric price coefficients and WTP per rating unit 
+survey[,price_num := as.numeric(as.character(price))]
+ols_numeric <- lm(rating ~ price_num + format + strength + origin + sustainability,
+                  data = survey)
+cat("Price coefficient:", round(ols_numeric$coefficients["price_num"], 4), "\n")
+cat("WTP per rating unit: £", round(-1 / ols_numeric$coefficients["price_num"], 2), "\n")
+
+# Build clean summary table
+conjoint_summary <- part_worths_table[-1] %>%
+  mutate(
+    attribute = case_when(
+      attribute == "price"          ~ "Price",
+      attribute == "format"         ~ "Format",
+      attribute == "strength"       ~ "Strength",
+      attribute == "origin"         ~ "Origin",
+      attribute == "sustainability" ~ "Sustainability"
+    ),
+    level = case_when(
+      level == "price4"                    ~ "£4",
+      level == "price5"                    ~ "£5",
+      level == "price6"                    ~ "£6",
+      level == "formatCapsule"             ~ "Capsule",
+      level == "formatGround"              ~ "Ground",
+      level == "formatWhole bean"          ~ "Whole Bean",
+      level == "strengthDark"              ~ "Dark",
+      level == "strengthMedium"            ~ "Medium",
+      level == "origin100% Arabica blend"  ~ "100% Arabica Blend",
+      level == "originSingle-origin"       ~ "Single-Origin",
+      level == "sustainabilityYes"         ~ "Yes"
+    ),
+    partworth   = round(partworth, 3),
+    level.wtp   = round(level.wtp, 2)
+  ) %>%
+  rename(
+    Attribute       = attribute,
+    Level           = level,
+    `Part-Worth`    = partworth,
+    `WTP (£)`       = level.wtp
+  )
+
+flextable(conjoint_summary) %>%
+  set_header_labels(
+    Attribute    = "Attribute",
+    Level        = "Level",
+    `Part-Worth` = "Part-Worth",
+    `WTP (£)`    = "WTP (£)"
+  ) %>%
+  bold(part = "header") %>%
+  bg(part = "header", bg = col_navy) %>%
+  color(part = "header", color = "white") %>%
+  merge_v(j = "Attribute") %>%       
+  valign(valign = "top", part = "body") %>%
+  align(j = c("Part-Worth", "WTP (£)"), align = "center", part = "all") %>%
+  hline(i = c(3, 6, 8, 10), part = "body") %>%
+  autofit() %>%
+  set_caption("Table 2: Conjoint Analysis Part-Worths and Willingness to Pay") #Table formatted using AI 
+
+#-------------------------------------------------------------------------------------------------
+# MARKET SHARE SIMULATION 
+#-------------------------------------------------------------------------------------------------
+
+competitors <- data.frame(
+  name           = c("Competitor_A", "Competitor_B", "Competitor_C"),
+  price          = c("4", "6", "5"),
+  format         = c("Capsule", "Capsule", "Capsule"),
+  strength       = c("Medium", "Dark", "Mild"),
+  origin         = c("House blend", "100% Arabica blend", "Single-origin"),
+  sustainability = c("No", "No", "Yes")
+)
+
+# Ensuring similar data types 
+competitors <- competitors %>%
+  mutate(
+    price          = factor(price,          levels = levels(survey$price)),
+    format         = factor(format,         levels = levels(survey$format)),
+    strength       = factor(strength,       levels = levels(survey$strength)),
+    origin         = factor(origin,         levels = levels(survey$origin)),
+    sustainability = factor(sustainability, levels = levels(survey$sustainability))
+  )
+
+#Product matrix for competitors 
+competitor_feature_matrix <- model.matrix(~ price + format + strength + origin + sustainability, data = competitors)
+
+shared_attributes <- intersect(colnames(individual_partworths),
+                               colnames(competitor_feature_matrix))
+individual_pw_comp <- individual_partworths[,shared_attributes, drop = FALSE]
+competitors_featues <- competitor_feature_matrix[, shared_attributes, drop = FALSE]
+
+#Calculating utility per respondent for each competitor
+competitor_utility <- individual_pw_comp %*% t(competitors_featues) 
+colnames(competitor_utility) <- competitors$name
+
+#Maximum utility rule 
+competitor_first_choice <- apply(competitor_utility, 1, which.max)
+competitor_share_max <- prop.table(table(competitor_first_choice))
+
+#Logit rule 
+competitor_exp_utility <- exp(competitor_utility)
+competitor_choice_prob <- competitor_exp_utility/rowSums(competitor_exp_utility)
+competitor_share_logit <- colMeans(competitor_choice_prob)
+data.frame(
+  Product    = competitors$name,
+  Max_Utility = paste0(round(as.numeric(competitor_share_max) * 100, 1), "%"),
+  Logit       = paste0(round(competitor_share_logit * 100, 1), "%")
+) %>%
+  flextable() %>%
+  set_header_labels(
+    Product     = "Competitor",
+    Max_Utility = "Maximum Utility Rule",
+    Logit       = "Logit Rule"
+  ) %>%
+  bold(part = "header") %>%
+  bg(part = "header", bg = col_navy) %>%
+  color(part = "header", color = "white") %>%
+  align(j = c(2, 3), align = "center", part = "all") %>%
+  autofit() %>%
+  set_caption("Table 3: Competitor Market Share Before PB Product Entry")
+
+#Introducting PB product
+PB_product <- data.frame(
+  name = "New_PB",
+  price = "4",
+  format = "Capsule",
+  strength = "Dark",
+  origin = "100% Arabica blend",
+  sustainability = "Yes"
+)
+
+all_products <- rbind(competitors, PB_product) %>% 
+  mutate(
+    price          = factor(price,          levels = levels(survey$price)),
+    format         = factor(format,         levels = levels(survey$format)),
+    strength       = factor(strength,       levels = levels(survey$strength)),
+    origin         = factor(origin,         levels = levels(survey$origin)),
+    sustainability = factor(sustainability, levels = levels(survey$sustainability))
+  )
+
+all_product_feature_matrix <- model.matrix(~ price + format + strength + 
+                                             origin + sustainability,
+                                           data = all_products)
+shared_attributes_all <- intersect (colnames(individual_partworths), colnames(all_product_feature_matrix))
+individual_pw_all <- individual_partworths[,shared_attributes_all, drop = FALSE]
+all_products_features<- all_product_feature_matrix[,shared_attributes_all, drop = FALSE]
+
+#Calculating new utility spread
+all_products_utility <- individual_pw_all%*%t(all_products_features)
+colnames(all_products_utility)<- all_products$name
+
+#Maximum utility rule 
+all_first_choice <- apply(all_products_utility,1,which.max)
+all_share_max <- prop.table(table(all_first_choice))
+
+#Logit rule 
+all_exp_utility <- exp(all_products_utility)
+all_choice_prob <- all_exp_utility/rowSums(all_exp_utility)
+all_share_logit <- colMeans(all_choice_prob)
+
+after_comparison <- data.frame(
+  Product     = all_products$name,
+  Max_Utility = paste0(round(as.numeric(all_share_max) * 100, 1), "%"),
+  Logit       = paste0(round(all_share_logit * 100, 1), "%")
+)
+
+flextable(after_comparison) %>%
+  set_header_labels(
+    Product     = "Competitor",
+    Max_Utility = "Maximum Utility Rule",
+    Logit       = "Logit Rule"
+  ) %>%
+  bold(part = "header") %>%
+  bg(part = "header", bg = col_navy) %>%
+  color(part = "header", color = "white") %>%
+  bg(i = 4, bg = "#E8F4F8", part = "body") %>%
+  bold(i = 4, part = "body") %>%
+  align(j = 2:3, align = "center", part = "all") %>%
+  hline(i = 3, part = "body") %>%
+  autofit() %>%
+  set_caption("Market Share After PB Product Entry: Rule Comparison")
+
+#Before and after comparison 
+full_comparison <- data.frame(
+  Product        = all_products$name,
+  Before_Logit   = c(paste0(round(competitor_share_logit * 100, 1), "%"), "-"),
+  After_Logit    = paste0(round(all_share_logit * 100, 1), "%"),
+  Change         = c(paste0(round((all_share_logit[1:3] - competitor_share_logit) * 100, 1), "%"), "-")
+)
+
+flextable(full_comparison) %>%
+  set_header_labels(
+    Product      = "Competitor",
+    Before_Logit = "Before Entry",
+    After_Logit  = "After Entry",
+    Change       = "Change in Share"
+  ) %>%
+  bold(part = "header") %>%
+  bg(part = "header", bg = col_navy) %>%
+  color(part = "header", color = "white") %>%
+  bg(i = 4, bg = "#E8F4F8", part = "body") %>%
+  bold(i = 4, part = "body") %>%
+  align(j = 2:4, align = "center", part = "all") %>%
+  hline(i = 3, part = "body") %>%
+  autofit() %>%
+  set_caption("Table 4: Market Share Before and After PB Product Entry (Logit Rule)")
+
+#-------------------------------------------------------------------------------------------------
+# POSITIONING ANALYSIS
+#-------------------------------------------------------------------------------------------------
+coffee_products <- product_attr
+rownames(coffee_products) <- coffee_products$product_name
+coffee_products <- coffee_products[, -1]
+perceptual_vars <- coffee_products[, c("convenience", "authenticity", "premium",
+                                       "perceived_sustainability", "taste_quality")]
+
+coffee_pca <- prcomp(perceptual_vars, retx = TRUE, scale = TRUE)
+
+#This diagram was generated using AI assistance 
+pca_var <- data.frame(
+  Component  = paste0("PC", 1:5),
+  Eigenvalue = coffee_pca$sdev^2
+)
+
+kaiser_line <- 1
+ggplot(pca_var, aes(x = Component, y = Eigenvalue, group = 1)) +
+  geom_line(color = col_navy, linewidth = 1) +
+  geom_point(color = col_navy, size = 3) +
+  geom_hline(yintercept = kaiser_line, 
+             linetype = "dashed", 
+             color = col_peach, 
+             linewidth = 0.8) +
+  annotate("text", 
+           x = 5, 
+           y = 1.1, 
+           label = "Kaiser criterion (Lambda = 1)", 
+           color = col_peach, 
+           hjust = 1, 
+           size = 3.5) +
+  geom_point(data = pca_var %>% filter(Eigenvalue > kaiser_line),
+             aes(x = Component, y = Eigenvalue),
+             color = col_peach, size = 4, shape = 1, stroke = 1.5) +
+  labs(title = "Figure 21: Scree Plot: Principal Component Analysis",
+       subtitle = "Components above Kaiser criterion (eigenvalue > 1) are retained",
+       x = "Principal Component",
+       y = "Eigenvalue") +
+  theme_minimal() +
+  theme(plot.title    = element_text(size = 12),
+        plot.subtitle = element_text(size = 9, color = "grey50"),
+        axis.title    = element_text(size = 10)) #Generated using AI
+
+
+singular_values_table <- data.frame(
+  Component      = paste0("PC", 1:5),
+  Singular_Value = round(coffee_pca$sdev, 4)
+)
+
+flextable(singular_values_table) %>%
+  set_header_labels(
+    Component      = "Principal Component",
+    Singular_Value = "Singular Value"
+  ) %>%
+  bold(part = "header") %>%
+  bg(part = "header", bg = col_navy) %>%
+  color(part = "header", color = "white") %>%
+  align(j = 2, align = "center", part = "all") %>%
+  autofit() %>%
+  set_caption("Table 5: Singular Values by Principal Component")
+
+pct_variance_explained <- (coffee_pca$sdev^2) / sum(coffee_pca$sdev^2)
+
+pve_table <- data.frame(
+  Component          = paste0("PC", 1:5),
+  Variance_Explained = paste0(round(pct_variance_explained * 100, 1), "%"),
+  Cumulative         = paste0(round(cumsum(pct_variance_explained) * 100, 1), "%")
+)
+
+flextable(pve_table) %>%
+  set_header_labels(
+    Component          = "Component",
+    Variance_Explained = "Variance Explained",
+    Cumulative         = "Cumulative Variance"
+  ) %>%
+  bold(part = "header") %>%
+  bg(part = "header", bg = col_navy) %>%
+  color(part = "header", color = "white") %>%
+  bg(i = 1:2, bg = "#E8F4F8", part = "body") %>%
+  align(j = 2:3, align = "center", part = "all") %>%
+  autofit() %>%
+  set_caption("Table 6: Proportion of Variance Explained by Each Principal Component")
+
+loading_factors_table <- data.frame(
+  Attribute   = colnames(perceptual_vars),
+  PC1_Loading = round(coffee_pca$rotation[, 1], 3),
+  PC2_Loading = round(coffee_pca$rotation[, 2], 3),
+  PC3_Loading = round(coffee_pca$rotation[, 3], 3)
+)
+
+flextable(loading_factors_table) %>%
+  set_header_labels(
+    Attribute   = "Attribute",
+    PC1_Loading = "PC1 Loading",
+    PC2_Loading = "PC2 Loading",
+    PC3_Loading = "PC3 Loading"
+  ) %>%
+  bold(part = "header") %>%
+  bg(part = "header", bg = col_navy) %>%
+  color(part = "header", color = "white") %>%
+  align(j = 2:4, align = "center", part = "all") %>%
+  autofit() %>%
+  set_caption("Table 7: PCA Loading Factors by Principal Component")
+
+attribute_importance_table <- data.frame(
+  Attribute   = colnames(perceptual_vars),
+  PC1_Loading = round(coffee_pca$rotation[, 1], 3),
+  PC2_Loading = round(coffee_pca$rotation[, 2], 3),
+  Communality = round(coffee_pca$rotation[, 1]^2 +
+                        coffee_pca$rotation[, 2]^2, 3)
+) %>%
+  arrange(desc(Communality))
+
+flextable(attribute_importance_table) %>%
+  set_header_labels(
+    Attribute   = "Attribute",
+    PC1_Loading = "PC1 Loading",
+    PC2_Loading = "PC2 Loading",
+    Communality = "Communality"
+  ) %>%
+  bold(part = "header") %>%
+  bg(part = "header", bg = col_navy) %>%
+  color(part = "header", color = "white") %>%
+  align(j = 2:4, align = "center", part = "all") %>%
+  autofit() %>%
+  set_caption("Table 8: Attribute Importance: Communality Scores")
+
+brand_positions <- data.frame(
+  Brand = rownames(coffee_products),
+  PC1   = coffee_pca$x[, 1] / apply(abs(coffee_pca$x), 2, max)[1],
+  PC2   = coffee_pca$x[, 2] / apply(abs(coffee_pca$x), 2, max)[2]
+)
+
+attribute_loadings <- data.frame(
+  attribute = colnames(perceptual_vars),
+  PC1       = coffee_pca$rotation[, 1] * coffee_pca$sdev[1],
+  PC2       = coffee_pca$rotation[, 2] * coffee_pca$sdev[2]
+)
+
+
+autoplot(coffee_pca,
+         data = perceptual_vars,
+         loadings = TRUE,
+         loadings.label = TRUE,
+         loadings.colour = col_peach,
+         loadings.label.colour = col_peach,
+         loadings.label.size = 3,
+         loadings.label.repel = TRUE,
+         colour = col_navy,
+         size = 2) +
+  geom_text(aes(label = rownames(perceptual_vars)),
+            vjust = -0.8, size = 2.5, colour = col_navy) +
+  labs(title = "Figure 22: Coffee Brand Positioning: Biplot",
+       x = paste0("PC1 (", round(pct_variance_explained[1]*100, 1), "%)"),
+       y = paste0("PC2 (", round(pct_variance_explained[2]*100, 1), "%)")) +
+  theme_minimal()
+ggplot() +
+  geom_segment(data = attribute_loadings,
+               aes(x = 0, y = 0, xend = PC1, yend = PC2),
+               arrow = arrow(length = unit(0.25, "cm")),
+               linewidth = 0.8, colour = col_peach) +
+  geom_text_repel(data = attribute_loadings,
+                  aes(x = PC1, y = PC2, label = attribute),
+                  size = 3.5, colour = col_peach, fontface = "bold",
+                  box.padding = 0.5,
+                  max.overlaps = Inf) +
+  geom_point(data = brand_positions,
+             aes(x = PC1, y = PC2),
+             size = 2, colour = col_navy) +
+  geom_text_repel(data = brand_positions,
+                  aes(x = PC1, y = PC2, label = Brand),
+                  size = 2.5, colour = col_navy,
+                  box.padding = 0.4,
+                  max.overlaps = Inf) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "grey70") +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey70") +
+  coord_equal() +
+  scale_x_continuous(limits = c(-1.5, 1.5)) +
+  scale_y_continuous(limits = c(-1.5, 1.5)) +
+  labs(title = "Figure 23: Perceptual Map: Coffee Market Positioning",
+       subtitle = paste0("PC1 (", round(pct_variance_explained[1]*100, 1),
+                         "%) vs PC2 (", round(pct_variance_explained[2]*100, 1), "%)"),
+       x = paste0("PC1 (", round(pct_variance_explained[1]*100, 1), "%)"),
+       y = paste0("PC2 (", round(pct_variance_explained[2]*100, 1), "%)")) +
+  theme_minimal() +
+  theme(plot.title = element_text(size = 12),
+        axis.title = element_text(size = 10))
+
+pb_product_perception <- data.frame(
+  convenience              = 6.5, 
+  authenticity             = 4.5,  
+  premium                  = 5.5,
+  perceived_sustainability = 5.8, 
+  taste_quality            = 5.5   
+)
+
+
+pb_scaled <- scale(pb_product_perception,
+                   center = coffee_pca$center,
+                   scale  = coffee_pca$scale)
+
+pb_pc_scores <- as.data.frame(pb_scaled %*% coffee_pca$rotation)
+
+pb_position <- data.frame(
+  Brand = "New PB",
+  PC1   = pb_pc_scores[, 1] / apply(abs(coffee_pca$x), 2, max)[1],
+  PC2   = pb_pc_scores[, 2] / apply(abs(coffee_pca$x), 2, max)[2]
+)
+
+all_brand_positions <- rbind(
+  brand_positions %>% mutate(Type = "Existing Brand"),
+  pb_position     %>% mutate(Type = "New PB Product")
+)
+
+ggplot() +
+  geom_segment(data = attribute_loadings,
+               aes(x = 0, y = 0, xend = PC1, yend = PC2),
+               arrow = arrow(length = unit(0.25, "cm")),
+               linewidth = 0.8, colour = col_peach) +
+  geom_text_repel(data = attribute_loadings,
+                  aes(x = PC1, y = PC2, label = attribute),
+                  size = 3.5, colour = col_peach, fontface = "bold",
+                  box.padding = 0.5,
+                  max.overlaps = Inf) +
+  geom_point(data = all_brand_positions %>% filter(Type == "Existing Brand"),
+             aes(x = PC1, y = PC2),
+             size = 2, colour = col_navy) +
+  geom_text_repel(data = all_brand_positions %>% filter(Type == "Existing Brand"),
+                  aes(x = PC1, y = PC2, label = Brand),
+                  size = 2.5, colour = col_navy,
+                  box.padding = 0.4,
+                  max.overlaps = Inf) +
+  geom_point(data = all_brand_positions %>% filter(Type == "New PB Product"),
+             aes(x = PC1, y = PC2),
+             size = 5, colour = col_peach, shape = 18) +
+  geom_text_repel(data = all_brand_positions %>% filter(Type == "New PB Product"),
+                  aes(x = PC1, y = PC2, label = Brand),
+                  size = 4, colour = col_peach, fontface = "bold",
+                  box.padding = 1,
+                  max.overlaps = Inf) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "grey70") +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey70") +
+  annotate("point", x = -1.3, y = 1.4, size = 2, colour = col_navy) +
+  annotate("text", x = -1.2, y = 1.4, label = "Existing Brand",
+           hjust = 0, size = 3, colour = col_navy) +
+  annotate("point", x = -1.3, y = 1.2, size = 4, colour = col_peach,
+           shape = 18) +
+  annotate("text", x = -1.2, y = 1.2, label = "New PB Coffee",
+           hjust = 0, size = 3, colour = col_peach) +
+  coord_equal() +
+  scale_x_continuous(limits = c(-1.5, 1.5)) +
+  scale_y_continuous(limits = c(-1.5, 1.5)) +
+  labs(title = "Figure 24: Perceptual Map: Coffee Market with PB Product Positioning",
+       subtitle = paste0("PC1 (", round(pct_variance_explained[1]*100, 1),
+                         "%) vs PC2 (", round(pct_variance_explained[2]*100, 1), "%)"),
+       x = paste0("PC1 (", round(pct_variance_explained[1]*100, 1), "%)"),
+       y = paste0("PC2 (", round(pct_variance_explained[2]*100, 1), "%)")) +
+  theme_minimal() +
+  theme(plot.title = element_text(size = 11),
+        axis.title = element_text(size = 10)) #Generated using AI
